@@ -140,11 +140,11 @@ class SensorCollectionService : Service() {
             CollectionStateStore.MODE_EXPERIMENT
         }
         participantId = intent?.getStringExtra(EXTRA_PARTICIPANT_ID)
-            ?: if (forceTest) "" else CollectionScheduler.participantId(this)
+            ?: CollectionScheduler.participantId(this)
 
         startAsForegroundService()
 
-        if (!forceTest && !CollectionScheduler.canStartFullEpochNow()) {
+        if (!forceTest && !CollectionScheduler.canStartFullEpochNow(this)) {
             Log.i(TAG, "Not inside valid collection window. Scheduling next 08:00.")
             CollectionScheduler.scheduleNextAt8amOrNow(this)
             stopSelfSafely()

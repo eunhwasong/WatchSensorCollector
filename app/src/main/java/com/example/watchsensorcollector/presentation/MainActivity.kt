@@ -23,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import java.time.LocalDate
 
 class MainActivity : Activity() {
 
@@ -193,8 +194,21 @@ class MainActivity : Activity() {
             return
         }
 
+        val savedParticipantId = CollectionScheduler.participantId(this)
+        if (savedParticipantId.isBlank()) {
+            showParticipantIdDialog(
+                title = "테스트 참가자 ID",
+                includeDates = false
+            ) { participantId, _, _ ->
+                CollectionScheduler.saveParticipantId(this, participantId)
+                startTestCollectionNow()
+            }
+            return
+        }
+
         val intent = Intent(this, SensorCollectionService::class.java).apply {
             putExtra(SensorCollectionService.EXTRA_FORCE_TEST, true)
+            putExtra(SensorCollectionService.EXTRA_PARTICIPANT_ID, savedParticipantId)
         }
         ContextCompat.startForegroundService(this, intent)
         statusText.text = "10분 테스트 수집 시작"
@@ -212,30 +226,102 @@ class MainActivity : Activity() {
             return
         }
 
-        showParticipantIdDialog()
+        showParticipantIdDialog(
+            title = "실험 설정",
+            includeDates = true
+        ) { participantId, startDate, endDate ->
+            if (startDate == null || endDate == null) {
+                statusText.text = "실험 기간 필요"
+                return@showParticipantIdDialog
+            }
+            if (endDate.isBefore(startDate)) {
+                statusText.text = "종료일은 시작일 이후여야 합니다."
+                return@showParticipantIdDialog
+            }
+
+            val triggerAtMillis = CollectionScheduler.scheduleNextAt8amOrNow(
+                context = this,
+                participantId = participantId,
+                startDate = startDate,
+                endDate = endDate
+            )
+            val message = CollectionScheduler.formattedStartMessage(triggerAtMillis)
+            CollectionStateStore.setStatus(this, message)
+            statusText.text = message
+            CollectionAlertNotifier.notify(this, "실험 예약", message)
+            refreshCollectionButtons()
+        }
     }
 
-    private fun showParticipantIdDialog() {
+    private fun showParticipantIdDialog(
+        title: String,
+        includeDates: Boolean,
+        onConfirmed: (participantId: String, startDate: LocalDate?, endDate: LocalDate?) -> Unit
+    ) {
         val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT
+            inputType = InputType.TYPE_CLASS_NUMBER
             hint = "참가자 ID"
             setSingleLine(true)
             setText(CollectionScheduler.participantId(this@MainActivity))
             selectAll()
         }
 
+        val startDate = CollectionScheduler.defaultStartDate()
+        val endDate = CollectionScheduler.defaultEndDate(startDate)
+        val startInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_DATETIME
+            hint = "시작일: yyyy-MM-dd"
+            setSingleLine(true)
+            setText(CollectionScheduler.formatDate(startDate))
+        }
+        val endInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_DATETIME
+            hint = "종료일: yyyy-MM-dd"
+            setSingleLine(true)
+            setText(CollectionScheduler.formatDate(endDate))
+        }
+
+        val dialogLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 8, 36, 0)
+            addView(input)
+            if (includeDates) {
+                addView(TextView(this@MainActivity).apply {
+                    text = "평일에만 매 정각부터 10분씩 수집합니다."
+                    textSize = 12f
+                    setPadding(0, 16, 0, 0)
+                })
+                addView(startInput)
+                addView(endInput)
+            }
+        }
+
         AlertDialog.Builder(this)
-            .setTitle("참가자 ID")
-            .setView(input)
+            .setTitle(title)
+            .setView(dialogLayout)
             .setPositiveButton("시작") { _, _ ->
                 val participantId = input.text.toString().trim()
                 if (participantId.isEmpty()) {
                     statusText.text = "참가자 ID 필요"
                     return@setPositiveButton
                 }
-                CollectionScheduler.scheduleNextAt8amOrNow(this, participantId)
-                statusText.text = "실험 시작"
-                refreshCollectionButtons()
+
+                val parsedStartDate = if (includeDates) {
+                    CollectionScheduler.parseDate(startInput.text.toString())
+                } else {
+                    null
+                }
+                val parsedEndDate = if (includeDates) {
+                    CollectionScheduler.parseDate(endInput.text.toString())
+                } else {
+                    null
+                }
+                if (includeDates && (parsedStartDate == null || parsedEndDate == null)) {
+                    statusText.text = "날짜 형식은 yyyy-MM-dd 입니다."
+                    return@setPositiveButton
+                }
+
+                onConfirmed(participantId, parsedStartDate, parsedEndDate)
             }
             .setNegativeButton("취소", null)
             .show()
@@ -335,7 +421,7 @@ class MainActivity : Activity() {
         btnSchedule.text = if (isCollecting && mode == CollectionStateStore.MODE_EXPERIMENT) {
             "✓ 5. 실험 시작 (수집중)"
         } else if (experimentEnabled) {
-            "✓ 5. 실험 시작 (수집중)"
+            "✓ 5. 실험 시작 (예약됨)"
         } else {
             "5. 실험 시작"
         }
