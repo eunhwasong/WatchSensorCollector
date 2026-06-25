@@ -180,6 +180,7 @@ class SensorCollectionService : Service() {
 
         epochId = createEpochId()
         writer = CsvEpochWriter(this, epochId, participantId)
+        FirebaseBackupUploader.uploadPendingCompletedFiles(this, participantId)
 
         Log.i(TAG, "Starting epoch without motion drop: $epochId")
         sendStatus("수집중..")
@@ -687,6 +688,7 @@ class SensorCollectionService : Service() {
         */
         val completedFile = writer.markCompleted()
         Log.i(TAG, "Completed CSV saved: ${completedFile.absolutePath}")
+        FirebaseBackupUploader.uploadCompletedFile(this, participantId, completedFile)
         CollectionStateStore.finishCollecting(this)
         sendStatus("수집완료")
 
