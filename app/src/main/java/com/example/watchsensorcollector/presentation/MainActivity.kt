@@ -14,7 +14,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
@@ -34,9 +38,11 @@ class MainActivity : Activity() {
             "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
         const val READ_HEART_RATE =
             "android.permission.health.READ_HEART_RATE"
+        const val STATUS_REFRESH_MS = 60 * 1000L
     }
 
     private lateinit var statusText: TextView
+    private lateinit var currentParticipantIdText: TextView
     private lateinit var btnPermissions: Button
     private lateinit var btnBackgroundSensor: Button
     private lateinit var btnExactAlarm: Button
@@ -47,7 +53,7 @@ class MainActivity : Activity() {
     private val statusRefreshRunnable = object : Runnable {
         override fun run() {
             refreshStatusFromStore()
-            uiHandler.postDelayed(this, 1000L)
+            uiHandler.postDelayed(this, STATUS_REFRESH_MS)
         }
     }
     private val collectionStatusReceiver = object : BroadcastReceiver() {
@@ -60,9 +66,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PowerOffSlotStore.recordDeviceState(this)
+        PendingUploadScheduler.scheduleIfPending(this)
 
         if (!CollectionScheduler.isDailyScheduleEnabled(this)) {
-            CollectionScheduler.cancelPendingAlarm(this)
+            CollectionScheduler.cancelPendingAlarm(this, "main_activity_created_schedule_disabled")
         }
 
         statusText = TextView(this).apply {
@@ -70,6 +78,13 @@ class MainActivity : Activity() {
             textSize = 12f
             gravity = Gravity.CENTER
             setPadding(16, 8, 16, 12)
+        }
+
+        currentParticipantIdText = TextView(this).apply {
+            text = participantIdDisplayText()
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(16, 0, 16, 12)
         }
 
         btnPermissions = Button(this).apply {
@@ -101,6 +116,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(20, 42, 20, 20)
             addView(statusText)
+            addView(currentParticipantIdText)
             addView(btnPermissions)
             addView(btnBackgroundSensor)
             addView(btnExactAlarm)
@@ -123,6 +139,7 @@ class MainActivity : Activity() {
         }
         refreshStatusFromStore()
         recoverActiveCollectionIfNeeded()
+        recoverAndUploadPendingFilesIfNeeded()
         uiHandler.post(statusRefreshRunnable)
     }
 
@@ -194,21 +211,19 @@ class MainActivity : Activity() {
             return
         }
 
-        val savedParticipantId = CollectionScheduler.participantId(this)
-        if (savedParticipantId.isBlank()) {
-            showParticipantIdDialog(
-                title = "테스트 참가자 ID",
-                includeDates = false
-            ) { participantId, _, _ ->
-                CollectionScheduler.saveParticipantId(this, participantId)
-                startTestCollectionNow()
-            }
-            return
+        showParticipantIdDialog(
+            title = "테스트 참가자 ID",
+            includeDates = false
+        ) { participantId, _, _ ->
+            CollectionScheduler.saveParticipantId(this, participantId)
+            startTestCollectionWithParticipant(participantId)
         }
+    }
 
+    private fun startTestCollectionWithParticipant(participantId: String) {
         val intent = Intent(this, SensorCollectionService::class.java).apply {
             putExtra(SensorCollectionService.EXTRA_FORCE_TEST, true)
-            putExtra(SensorCollectionService.EXTRA_PARTICIPANT_ID, savedParticipantId)
+            putExtra(SensorCollectionService.EXTRA_PARTICIPANT_ID, participantId)
         }
         ContextCompat.startForegroundService(this, intent)
         statusText.text = "10분 테스트 수집 시작"
@@ -280,6 +295,29 @@ class MainActivity : Activity() {
             setSingleLine(true)
             setText(CollectionScheduler.formatDate(endDate))
         }
+        startInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+
+            override fun afterTextChanged(s: Editable?) {
+                val parsedStartDate = CollectionScheduler.parseDate(s?.toString().orEmpty())
+                    ?: return
+                val calculatedEndDate = CollectionScheduler.defaultEndDate(parsedStartDate)
+                endInput.setText(CollectionScheduler.formatDate(calculatedEndDate))
+                endInput.setSelection(endInput.text.length)
+            }
+        })
+        listOf(input, startInput, endInput).forEach { editText ->
+            editText.imeOptions = EditorInfo.IME_ACTION_DONE
+            editText.setOnEditorActionListener { view, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    hideKeyboard(view)
+                    true
+                } else {
+                    false
+                }
+            }
+        }
 
         val dialogLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -287,7 +325,7 @@ class MainActivity : Activity() {
             addView(input)
             if (includeDates) {
                 addView(TextView(this@MainActivity).apply {
-                    text = "평일에만 매 정각부터 10분씩 수집합니다."
+                    text = "평일 15일 기준 기간 동안 9시부터 19시까지 하루 6번, 2시간마다 10분씩 수집합니다. 파일럿 중에는 주말도 허용됩니다."
                     textSize = 12f
                     setPadding(0, 16, 0, 0)
                 })
@@ -327,8 +365,15 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun hideKeyboard(view: android.view.View) {
+        val inputMethodManager =
+            getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        inputMethodManager?.hideSoftInputFromWindow(view.windowToken, 0)
+        view.clearFocus()
+    }
+
     private fun stopExperimentSchedule() {
-        CollectionScheduler.stopDailySchedule(this)
+        CollectionScheduler.stopDailySchedule(this, "user_stop_experiment")
         if (CollectionStateStore.isCollecting(this)) {
             stopCurrentCollection()
         } else {
@@ -363,6 +408,9 @@ class MainActivity : Activity() {
 
     private fun refreshStatusFromStore() {
         statusText.text = currentDisplayStatus()
+        if (::currentParticipantIdText.isInitialized) {
+            currentParticipantIdText.text = participantIdDisplayText()
+        }
         refreshPermissionButtons()
         refreshCollectionButtons()
 
@@ -373,6 +421,11 @@ class MainActivity : Activity() {
         ) {
             recoverOrStopStaleCollection()
         }
+    }
+
+    private fun participantIdDisplayText(): String {
+        val participantId = CollectionScheduler.participantId(this).ifBlank { "none" }
+        return "Current participant ID: $participantId"
     }
 
     private fun currentDisplayStatus(): String {
@@ -432,10 +485,12 @@ class MainActivity : Activity() {
     }
 
     private fun formatRemainingTime(remainingMs: Long): String {
-        val totalSeconds = (remainingMs.coerceAtLeast(0L) + 999L) / 1000L
-        val minutes = totalSeconds / 60L
-        val seconds = totalSeconds % 60L
-        return "${minutes}분 ${seconds.toString().padStart(2, '0')}초"
+        val totalMinutes = (remainingMs.coerceAtLeast(0L) + 59_999L) / 60_000L
+        return if (totalMinutes <= 0L) {
+            "1분 미만"
+        } else {
+            "${totalMinutes}분"
+        }
     }
 
     private fun areBasicPermissionsGranted(): Boolean {
@@ -497,17 +552,10 @@ class MainActivity : Activity() {
 
     private fun recoverOrStopStaleCollection() {
         if (CollectionScheduler.isDailyScheduleEnabled(this)) {
-            CollectionStateStore.finishCollecting(this, "수집 재시작 예약")
-            CollectionAlertNotifier.notify(
-                this,
-                "예기치 않은 실험 중단 감지",
-                "이전 수집 시간이 지나 다음 실험 수집을 자동 예약합니다."
-            )
-            CollectionAlertNotifier.notify(
-                this,
-                "자동 수집 재개",
-                "다음 수집 시점에 실험을 자동으로 다시 시작합니다."
-            )
+            val recoveredFiles = CsvEpochWriter.finalizeStaleRawTempFiles(this)
+            val recoveredStatus = CsvEpochWriter.latestCompletedStatusFor(recoveredFiles)
+                ?: "다음 수집 예약됨"
+            CollectionStateStore.finishCollecting(this, recoveredStatus)
             CollectionScheduler.scheduleNextAt8amOrNow(this)
         } else {
             stopCurrentCollection()
@@ -522,25 +570,47 @@ class MainActivity : Activity() {
             return
         }
 
-        collectionRecoveryAttempted = true
         val expectedEndMs = CollectionStateStore.expectedEndMs(this)
         if (expectedEndMs > System.currentTimeMillis()) {
+            collectionRecoveryAttempted = true
             val intent = Intent(this, SensorCollectionService::class.java).apply {
                 putExtra(SensorCollectionService.EXTRA_REPEAT_AFTER_COMPLETE, true)
                 putExtra(SensorCollectionService.EXTRA_RECOVERY_RESTART, true)
+                putExtra(SensorCollectionService.EXTRA_RECOVERY_EXPECTED_END_MS, expectedEndMs)
                 putExtra(
                     SensorCollectionService.EXTRA_PARTICIPANT_ID,
                     CollectionScheduler.participantId(this@MainActivity)
                 )
             }
-            CollectionAlertNotifier.notify(
-                this,
-                "예기치 않은 실험 중단 감지",
-                "앱이 다시 열려 실험 수집을 자동으로 재개합니다."
-            )
             ContextCompat.startForegroundService(this, intent)
-        } else {
-            recoverOrStopStaleCollection()
+            return
         }
+
+        collectionRecoveryAttempted = true
+        recoverOrStopStaleCollection()
+    }
+
+    private fun recoverAndUploadPendingFilesIfNeeded() {
+        if (CollectionStateStore.isCollecting(this)) return
+
+        val recoveredFiles = CsvEpochWriter.finalizeStaleRawTempFiles(this)
+        val recoveredStatus = CsvEpochWriter.latestCompletedStatusFor(recoveredFiles)
+        val currentStatus = CollectionStateStore.statusText(this)
+        val completedStatus = if (isSavingStatus(currentStatus)) {
+            recoveredStatus ?: CsvEpochWriter.latestCompletedStatus(this)
+        } else {
+            recoveredStatus
+        }
+        completedStatus?.let { status ->
+            CollectionStateStore.setStatus(this, status)
+            statusText.text = currentDisplayStatus()
+        }
+        PendingUploadScheduler.scheduleIfPending(this)
+    }
+
+    private fun isSavingStatus(status: String): Boolean {
+        return status == "저장 처리 중" || status == "저장 재시도 중"
     }
 }
+
+

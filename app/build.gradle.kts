@@ -71,6 +71,8 @@ dependencies {
     implementation(libs.wear.watchface.complications.data.source)
     implementation(libs.concurrent.futures)
     implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth.ktx)
+    implementation(libs.firebase.firestore.ktx)
     implementation(libs.firebase.storage.ktx)
     implementation(libs.kotlinx.coroutines.play.services)
 
