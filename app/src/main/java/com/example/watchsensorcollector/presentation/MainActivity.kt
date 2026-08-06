@@ -281,8 +281,10 @@ class MainActivity : Activity() {
             selectAll()
         }
 
-        val startDate = CollectionScheduler.defaultStartDate()
-        val endDate = CollectionScheduler.defaultEndDate(startDate)
+        val startDate = CollectionScheduler.configuredStartDate(this)
+            ?: CollectionScheduler.defaultStartDate()
+        val endDate = CollectionScheduler.configuredEndDate(this)
+            ?: CollectionScheduler.defaultEndDate(startDate)
         val startInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_DATETIME
             hint = "시작일: yyyy-MM-dd"

@@ -302,6 +302,14 @@ object CollectionScheduler {
         return today.isAfter(endDate)
     }
 
+    fun configuredStartDate(context: Context): LocalDate? {
+        return experimentStartDate(context)
+    }
+
+    fun configuredEndDate(context: Context): LocalDate? {
+        return experimentEndDate(context)
+    }
+
     fun canStartFullEpochNow(context: Context): Boolean {
         val now = Instant.ofEpochMilli(System.currentTimeMillis())
             .atZone(ZoneId.systemDefault())
