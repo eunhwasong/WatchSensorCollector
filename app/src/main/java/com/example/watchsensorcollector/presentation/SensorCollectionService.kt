@@ -83,6 +83,10 @@ class SensorCollectionService : Service() {
         private const val SENSOR_NO_DATA_RESTART_MS = 60 * 1000L
         private const val MAX_SENSOR_NO_DATA_RESTARTS = 3
         private const val SENSOR_RESTART_SETTLE_MS = 3 * 1000L
+        private const val HEART_RATE_WATCHDOG_CHECK_MS = 15 * 1000L
+        private const val HEART_RATE_NO_VALID_DATA_MS = 60 * 1000L
+        private const val HEART_RATE_RESTART_SETTLE_MS = 3 * 1000L
+        private const val MAX_HEART_RATE_RESTARTS = 2
         private const val STALE_COLLECTION_GRACE_MS = 60 * 1000L
         private const val SAVE_RETRY_DELAY_MS = 30 * 1000L
         private const val EDA_PERIODIC_FLUSH_MS = 60 * 1000L
@@ -114,6 +118,12 @@ class SensorCollectionService : Service() {
     private var completionInProgress = false
     private var accelerometerDataCount = 0
     private var heartRateDataCount = 0
+    private var heartRateTracker: HealthTracker? = null
+    private var heartRateTrackerStartedMs = 0L
+    private var lastValidHeartRateMs = 0L
+    private var lastHeartRateStatus: Int? = null
+    private var heartRateRestartCount = 0
+    private var heartRateRestartInProgress = false
     private var ppgDataCount = 0
     private var skinTemperatureDataCount = 0
     private var skinTemperatureOnDemandCount = 0
@@ -172,6 +182,14 @@ class SensorCollectionService : Service() {
             flushEdaTracker("periodic")
             if (!finished && started && !completionInProgress) {
                 handler.postDelayed(this, EDA_PERIODIC_FLUSH_MS)
+            }
+        }
+    }
+    private val heartRateWatchdogRunnable = object : Runnable {
+        override fun run() {
+            checkHeartRateTracker()
+            if (!finished && started && !completionInProgress) {
+                handler.postDelayed(this, HEART_RATE_WATCHDOG_CHECK_MS)
             }
         }
     }
@@ -523,6 +541,7 @@ class SensorCollectionService : Service() {
         scheduleBackupNextCollectionAlarm()
         startEdaWatchdog()
         startEdaPeriodicFlush()
+        startHeartRateWatchdog()
 
         if (usingWarmupEda) {
             edaStartupGateActive = edaWarmupFirstCallbackMs <= 0L
@@ -978,11 +997,15 @@ class SensorCollectionService : Service() {
             writer.appendStatus("HEART_RATE_CONTINUOUS unsupported")
             return
         }
+        if (heartRateTracker != null) return
         writer.appendStatus("Starting HEART_RATE_CONTINUOUS")
 
         val tracker = healthTrackingService.getHealthTracker(
             HealthTrackerType.HEART_RATE_CONTINUOUS
         )
+        heartRateTracker = tracker
+        heartRateTrackerStartedMs = System.currentTimeMillis()
+        lastHeartRateStatus = null
 
         tracker.setEventListener(object : HealthTracker.TrackerEventListener {
             override fun onDataReceived(dataPoints: MutableList<DataPoint>) {
@@ -991,10 +1014,16 @@ class SensorCollectionService : Service() {
                 markSensorCallback("heart_rate", dataPoints.size)
                 for (dp in dataPoints) {
                     heartRateDataCount += 1
+                    val heartRate = dp.safeGet(ValueKey.HeartRateSet.HEART_RATE)
+                    val heartRateStatus = dp.safeGet(ValueKey.HeartRateSet.HEART_RATE_STATUS)
+                    lastHeartRateStatus = heartRateStatus
+                    if (heartRate != null && heartRate > 0) {
+                        lastValidHeartRateMs = System.currentTimeMillis()
+                    }
                     writer.appendHeartRate(
                         timestampMs = dp.timestamp,
-                        heartRate = dp.safeGet(ValueKey.HeartRateSet.HEART_RATE),
-                        heartRateStatus = dp.safeGet(ValueKey.HeartRateSet.HEART_RATE_STATUS),
+                        heartRate = heartRate,
+                        heartRateStatus = heartRateStatus,
                         ibiList = dp.safeGet(ValueKey.HeartRateSet.IBI_LIST),
                         ibiStatusList = dp.safeGet(ValueKey.HeartRateSet.IBI_STATUS_LIST)
                     )
@@ -1008,6 +1037,7 @@ class SensorCollectionService : Service() {
             override fun onError(error: HealthTracker.TrackerError) {
                 Log.e(TAG, "Heart rate error: $error")
                 writer.appendStatus("Heart rate error: $error")
+                handler.post { restartHeartRateTracker("tracker error: $error") }
             }
         })
 
@@ -1519,6 +1549,7 @@ class SensorCollectionService : Service() {
         handler.removeCallbacks(edaWatchdogRunnable)
         handler.removeCallbacks(edaPreflightRunnable)
         handler.removeCallbacks(edaPeriodicFlushRunnable)
+        handler.removeCallbacks(heartRateWatchdogRunnable)
 
         if (::writer.isInitialized) {
             writer.appendStatus("Stale collection recovered before next scheduled epoch")
@@ -1553,6 +1584,12 @@ class SensorCollectionService : Service() {
         completionInProgress = false
         accelerometerDataCount = 0
         heartRateDataCount = 0
+        heartRateTracker = null
+        heartRateTrackerStartedMs = 0L
+        lastValidHeartRateMs = 0L
+        lastHeartRateStatus = null
+        heartRateRestartCount = 0
+        heartRateRestartInProgress = false
         ppgDataCount = 0
         skinTemperatureDataCount = 0
         skinTemperatureOnDemandCount = 0
@@ -1601,6 +1638,7 @@ class SensorCollectionService : Service() {
         handler.removeCallbacks(edaWatchdogRunnable)
         handler.removeCallbacks(edaPreflightRunnable)
         handler.removeCallbacks(edaPeriodicFlushRunnable)
+        handler.removeCallbacks(heartRateWatchdogRunnable)
 
         appendStatusSafely("Final tracker flush requested; waiting ${FINAL_FLUSH_GRACE_MS}ms")
         CollectionDiagnosticLogger.log(
@@ -1639,6 +1677,8 @@ class SensorCollectionService : Service() {
             }
             writer.appendStatus("Accelerometer data count: $accelerometerDataCount")
             writer.appendStatus("Heart rate data count: $heartRateDataCount")
+            writer.appendStatus("Heart rate restart attempts: $heartRateRestartCount")
+            writer.appendStatus("Last heart rate status: $lastHeartRateStatus")
             writer.appendStatus("PPG data count: $ppgDataCount")
             writer.appendStatus("Skin temperature data count: $skinTemperatureDataCount")
             writer.appendStatus("Skin temperature on-demand count: $skinTemperatureOnDemandCount")
@@ -1883,6 +1923,7 @@ class SensorCollectionService : Service() {
         }
 
         activeTrackers.clear()
+        heartRateTracker = null
         edaTracker = null
     }
 
@@ -1894,6 +1935,86 @@ class SensorCollectionService : Service() {
     private fun startEdaPeriodicFlush() {
         handler.removeCallbacks(edaPeriodicFlushRunnable)
         handler.postDelayed(edaPeriodicFlushRunnable, EDA_PERIODIC_FLUSH_MS)
+    }
+
+    private fun startHeartRateWatchdog() {
+        handler.removeCallbacks(heartRateWatchdogRunnable)
+        handler.postDelayed(heartRateWatchdogRunnable, HEART_RATE_WATCHDOG_CHECK_MS)
+    }
+
+    private fun checkHeartRateTracker() {
+        if (finished || !started || completionInProgress || heartRateRestartInProgress) return
+        if (heartRateTracker == null || heartRateTrackerStartedMs <= 0L) return
+        if (heartRateRestartCount >= MAX_HEART_RATE_RESTARTS) return
+        if (expectedEndMs - System.currentTimeMillis() <=
+            MIN_RESTART_REMAINING_MS + HEART_RATE_RESTART_SETTLE_MS
+        ) {
+            return
+        }
+
+        val referenceMs = maxOf(heartRateTrackerStartedMs, lastValidHeartRateMs)
+        val noValidDataMs = System.currentTimeMillis() - referenceMs
+        if (noValidDataMs < HEART_RATE_NO_VALID_DATA_MS) return
+
+        restartHeartRateTracker(
+            "no valid BPM for ${noValidDataMs}ms, lastStatus=$lastHeartRateStatus"
+        )
+    }
+
+    private fun restartHeartRateTracker(reason: String) {
+        if (finished || !started || completionInProgress || heartRateRestartInProgress) return
+        if (heartRateRestartCount >= MAX_HEART_RATE_RESTARTS) return
+        if (expectedEndMs - System.currentTimeMillis() <=
+            MIN_RESTART_REMAINING_MS + HEART_RATE_RESTART_SETTLE_MS
+        ) {
+            return
+        }
+
+        val tracker = heartRateTracker ?: return
+        heartRateRestartCount += 1
+        heartRateRestartInProgress = true
+        writer.appendStatus(
+            "Restarting HEART_RATE_CONTINUOUS: $reason " +
+                    "($heartRateRestartCount/$MAX_HEART_RATE_RESTARTS)"
+        )
+        CollectionDiagnosticLogger.log(
+            context = this,
+            event = "heart_rate_restart_scheduled",
+            fields = mapOf(
+                "epochId" to epochId,
+                "reason" to reason,
+                "restartAttempts" to heartRateRestartCount,
+                "lastHeartRateStatus" to lastHeartRateStatus
+            )
+        )
+
+        runCatching { tracker.flush() }
+        runCatching { tracker.unsetEventListener() }
+        activeTrackers.remove(tracker)
+        heartRateTracker = null
+        heartRateTrackerStartedMs = 0L
+        lastHeartRateStatus = null
+
+        handler.postDelayed(
+            {
+                if (finished || !started || completionInProgress) {
+                    heartRateRestartInProgress = false
+                    return@postDelayed
+                }
+                try {
+                    startHeartRateIfSupported(supportedTrackerTypes())
+                    writer.appendStatus("HEART_RATE_CONTINUOUS restarted")
+                } catch (throwable: Throwable) {
+                    writer.appendStatus(
+                        "HEART_RATE_CONTINUOUS restart failed: " +
+                                "${throwable.javaClass.simpleName}: ${throwable.message}"
+                    )
+                } finally {
+                    heartRateRestartInProgress = false
+                }
+            },
+            HEART_RATE_RESTART_SETTLE_MS
+        )
     }
 
     private fun flushEdaTracker(reason: String) {

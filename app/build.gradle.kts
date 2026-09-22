@@ -21,8 +21,8 @@ android {
         // targetSdk 36은 Samsung health sensor permission 처리가 더 복잡해질 수 있습니다.
         targetSdk = 35
 
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {
