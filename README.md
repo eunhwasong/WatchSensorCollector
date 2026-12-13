@@ -19,10 +19,8 @@ Cloud Firestore에 백업하는 Wear OS 앱입니다.
 - 인터넷 연결 (Gradle 의존성 다운로드와 Firebase 업로드)
 - Wear OS API 30 이상의 호환 Samsung Galaxy Watch 실기기
 
-프로젝트는 Gradle 9.4.1 wrapper를 사용합니다. Samsung Health Sensor SDK
-`1.4.1` AAR은 `app/libs/`에 포함되어 있으므로 별도로 내려받지 않아도 됩니다.
-에뮬레이터에서는 Samsung 센서 데이터를 정상적으로 수집할 수 없으므로 실기기를
-사용하세요.
+프로젝트는 Gradle 9.4.1 wrapper를 사용합니다. 센서 수집은 호환 Galaxy Watch
+실기기에서 실행하세요.
 
 ## 1. 프로젝트 받기
 
@@ -31,10 +29,13 @@ git clone https://github.com/eunhwasong/WatchSensorCollector.git
 cd WatchSensorCollector
 ```
 
-Android Studio에서 저장소 루트를 열고 Gradle sync를 실행합니다. Android SDK 또는
-JDK가 없다는 메시지가 나오면 SDK Manager에서 Android API 36.1을 설치하고 Gradle
-JDK를 21로 지정하세요. `local.properties`는 Android Studio가 현재 PC의 SDK 경로에
-맞춰 생성하며 Git에는 커밋되지 않습니다.
+1. [Samsung Developer의 SDK 다운로드 페이지](https://developer.samsung.com/health/sensor/process.html#sdk-download)에서 **Samsung Health Sensor SDK v1.4.1**을 내려받아 압축을 풉니다.
+2. 저장소에 `app/libs/` 폴더를 만들고, 압축에서 꺼낸 `samsung-health-sensor-api-1.4.1.aar`를 그 폴더에 복사합니다. 이 파일은 Git에서 제외됩니다.
+3. 아래 Firebase 연결 절차에 따라 `app/google-services.json`을 준비한 뒤 Android Studio에서 저장소 루트를 열고 Gradle sync를 실행합니다.
+
+Android SDK 또는 JDK가 없다는 메시지가 나오면 SDK Manager에서 Android API 36.1을
+설치하고 Gradle JDK를 21로 지정하세요. Android Studio가 PC의 SDK 경로에 맞춰
+`local.properties`를 생성합니다.
 
 명령줄에서 빌드가 되는지 먼저 확인할 수도 있습니다.
 
@@ -62,8 +63,9 @@ macOS/Linux:
 3. `google-services.json`을 내려받아 `app/google-services.json`에 둡니다.
 4. Authentication > Sign-in method에서 Anonymous 로그인을 활성화합니다.
 5. Cloud Firestore와 Cloud Storage를 생성합니다.
-6. [firebase-rules.md](firebase-rules.md)의 Firestore 및 Storage 규칙을 각 서비스의
-   Rules 화면에 적용합니다.
+6. [Firebase 규칙 안내](firebase-rules.md)에 따라 워치의 Firebase Auth UID를
+   해당 참가자에 등록하고 Firestore 및 Storage 규칙을 적용합니다. 기존 프로젝트를
+   여러 앱이 공유한다면 기존 규칙에 워치 설정을 병합하세요.
 
 다른 Firebase 프로젝트를 사용한다면 동일한 package name으로 Android 앱을 새로
 등록하고 위 설정을 모두 적용하세요. `google-services.json`은 공개 저장소에
